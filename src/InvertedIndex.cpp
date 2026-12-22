@@ -1,159 +1,50 @@
-#include "../include/InvertedIndex.h"
+#include "InvertedIndex.h"
 
-InvertedIndex::InvertedIndex(){
+#include "Tokenizer.h"
 
+DocId InvertedIndex::addDocument(std::string_view text) {
+    const auto doc = static_cast<DocId>(lengths_.size());
+    std::uint32_t position = 0;
+    for (auto& word : tokenize(text)) index_[std::move(word)].add(doc, position++);
+    lengths_.push_back(position);
+    totalWords_ += position;
+    return doc;
 }
 
-void InvertedIndex::addDocument(Document document){
-
-    vector<string> words = parser.parse(document.content);
-
-    for(auto &word : words){
-
-        index[word][document.id]++;
-    }
+const PostingList& InvertedIndex::find(const std::string& word) const {
+    static const PostingList none;
+    const auto it = index_.find(word);
+    return it == index_.end() ? none : it->second;
 }
 
-vector<int> InvertedIndex::search(string word){
-
-    vector<int> result;
-
-    word = parser.toLowerCase(word);
-
-    if(index.find(word)==index.end()){
-
-        return result;
-    }
-
-    for(auto &it : index[word]){
-
-        result.push_back(it.first);
-    }
-
-    return result;
+double InvertedIndex::averageLength() const {
+    return lengths_.empty() ? 0 : static_cast<double>(totalWords_) / static_cast<double>(lengths_.size());
 }
 
-unordered_map<int,int> InvertedIndex::getPostingList(string word){
+PostingList InvertedIndex::phrase(const std::vector<std::string>& words) const {
+    if (words.empty()) return {};
+    PostingList matches = find(words[0]);  // positions of the first word
 
-    word = parser.toLowerCase(word);
+    for (std::uint32_t offset = 1; offset < words.size() && !matches.postings.empty(); ++offset) {
+        const PostingList& next = find(words[offset]);
+        PostingList kept;
+        auto other = next.postings.begin();
+        for (const Posting& match : matches.postings) {
+            while (other != next.postings.end() && other->doc < match.doc) ++other;
+            if (other == next.postings.end()) break;
+            if (other->doc != match.doc) continue;
 
-    if(index.find(word)==index.end()){
-
-        return {};
-    }
-
-    return index[word];
-}
-
-bool InvertedIndex::contains(string word){
-
-    word = parser.toLowerCase(word);
-
-    return index.find(word)!=index.end();
-}
-
-int InvertedIndex::vocabularySize(){
-
-    return index.size();
-}
-
-int InvertedIndex::getDocumentFrequency(string word){
-
-    word = parser.toLowerCase(word);
-
-    if(index.find(word)==index.end()){
-
-        return 0;
-    }
-
-    return index[word].size();
-}
-
-int InvertedIndex::getWordFrequency(string word,int documentId){
-
-    word = parser.toLowerCase(word);
-
-    if(index.find(word)==index.end()){
-        return 0;
-    }
-
-    if(index[word].find(documentId)==index[word].end()){
-        return 0;
-    }
-
-    return index[word][documentId];
-}
-
-vector<int> InvertedIndex::andSearch(
-
-    string first,
-
-    string second
-
-){
-
-    vector<int> answer;
-
-    vector<int> a = search(first);
-
-    vector<int> b = search(second);
-
-    unordered_set<int> s(b.begin(),b.end());
-
-    for(int id : a){
-
-        if(s.count(id)){
-
-            answer.push_back(id);
+            // Keep starts where this word occurs exactly offset places later
+            std::uint32_t at = other->begin;
+            const std::uint32_t end = other->begin + other->count;
+            for (std::uint32_t i = match.begin; i < match.begin + match.count; ++i) {
+                const std::uint32_t start = matches.positions[i];
+                while (at < end && next.positions[at] < start + offset) ++at;
+                if (at == end) break;
+                if (next.positions[at] == start + offset) kept.add(match.doc, start);
+            }
         }
+        matches = std::move(kept);
     }
-
-    return answer;
-}
-
-vector<int> InvertedIndex::orSearch(string first,string second){
-
-    unordered_set<int> result;
-
-    vector<int> a = search(first);
-
-    vector<int> b = search(second);
-
-    for(int id : a){
-
-        result.insert(id);
-    }
-
-    for(int id : b){
-
-        result.insert(id);
-    }
-
-    return vector<int>(
-
-        result.begin(),
-
-        result.end()
-    );
-}
-
-vector<int> InvertedIndex::notSearch(string first,string second){
-
-    vector<int> answer;
-
-    vector<int> a = search(first);
-
-    vector<int> b = search(second);
-
-    unordered_set<int> remove(b.begin(),b.end());
-
-    for(int id : a){
-
-        if(!remove.count(id)){
-
-            answer.push_back(id);
-        }
-    }
-
-    return answer;
+    return matches;
 }

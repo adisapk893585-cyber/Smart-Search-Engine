@@ -1,0 +1,10 @@
+*.exe
+*.o
+*.csv
+.vscode/
+SearchEngine
+run_tests
+run_bench
+run_evaluate
+data/cranfield/
+STUDY_GUIDE.md

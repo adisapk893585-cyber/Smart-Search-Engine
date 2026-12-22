@@ -1,377 +1,81 @@
-# 🔍 Smart Search Engine (C++)
+# Smart Search Engine
 
-A modular Smart Search Engine built in Modern C++ that implements core Information Retrieval techniques including Inverted Index, TF-IDF Ranking, Trie-based Auto Complete, Boolean Search, Phrase Search, Spell Correction, Fuzzy Search, LRU Cache, Query Analytics, Index Statistics and CSV Export.
+![tests](https://github.com/adisapk893585-cyber/Smart-Search-Engine/actions/workflows/test.yml/badge.svg)
 
----
+A full-text search engine in C++17, using only the standard library.
 
-## Features
+- **BM25 ranking**, scoring 40% higher than TF-IDF on a standard research dataset
+- **Query language:** `AND`, `OR`, `NOT`, brackets and exact phrases
+- **Fast:** about 1 ms for a typical two-word search over 100,000 documents
+- **Spelling correction and autocomplete** from a trie
+- **LRU cache** for repeated searches
 
-### Keyword Search
-- Fast keyword lookup using an Inverted Index.
-- Ranked using TF-IDF scoring.
-
-### TF-IDF Ranking
-- Calculates document relevance using:
-  - Term Frequency (TF)
-  - Inverse Document Frequency (IDF)
-
-### Auto Complete
-- Trie-based prefix search.
-- Instant word suggestions.
-
-### Spell Correction
-- Levenshtein Distance based spell suggestion.
-
-Example:
-
-```
-Input:
-grahp
-
-Output:
-Did you mean: graph ?
-```
-
----
-
-### Automatic Fuzzy Search
-
-If no exact match is found, the engine automatically searches using the closest suggested word.
-
-Example
-
-```
-Input:
-grahp
-
-Output:
-Showing results for:
-graph
-```
-
----
-
-### Boolean Search
-
-Supports
-
-- AND
-- OR
-- NOT
-
-Example
-
-```
-graph AND bfs
-graph OR tree
-graph NOT dfs
-```
-
----
-
-### Phrase Search
-
-Supports searching complete phrases.
-
-Example
-
-```
-graph is
-binary tree
-```
-
----
-
-### Snippet Preview
-
-Displays a relevant preview from the matched document.
-
-Example
-
-```
-Preview
-
-Graph is a non linear data structure...
-```
-
----
-
-### LRU Cache
-
-Caches previous search results.
-
-- Faster repeated searches
-- Cache Hit / Miss analytics
-
----
-
-### Analytics Dashboard
-
-Tracks
-
-- Total Searches
-- Cache Hits
-- Cache Misses
-- Most Searched Queries
-
----
-
-### Query History
-
-Stores the latest search history.
-
----
-
-### Trending Searches
-
-Displays the most frequently searched queries.
-
----
-
-### Index Statistics
-
-Displays corpus statistics including:
-
-- Documents Indexed
-- Unique Terms
-- Total Tokens
-- Average Document Size
-- Largest Document
-- Smallest Document
-
----
-
-### Export Search Results
-
-Exports the most recent search results to a CSV file.
-
-The exported file contains:
-
-- Rank
-- Document Name
-- TF-IDF Score
-- Search Query
-- Export Timestamp
-
----
-
-## 🏗️ Project Structure
-
-```
-Smart-Search-Engine/
-│
-├── assets/
-│   ├── search-results.png
-│   ├── spellSuggestion.png
-│   ├── fuzzy-search.png
-│   ├── analytics.png
-│   ├── history.png
-│   |── trending.png
-│   └── autoSuggestion.png
-│    
-├── data/
-│   ├── Documents/
-│   ├── stopwords.txt
-│   ├── history.txt
-│   └── index.txt
-│
-├── include/
-│   ├── Analytics.h
-│   ├── Document.h
-│   ├── FileManager.h
-│   ├── InvertedIndex.h
-│   ├── LRUCache.h
-│   ├── Parser.h
-│   ├── Ranking.h
-│   ├── SearchEngine.h
-│   ├── SearchResult.h
-│   ├── SpellCorrector.h
-│   ├── Trie.h
-│   └── Utils.h
-│
-├── src/
-│   ├── Analytics.cpp
-│   ├── Document.cpp
-│   ├── FileManager.cpp
-│   ├── InvertedIndex.cpp
-│   ├── LRUCache.cpp
-│   ├── Parser.cpp
-│   ├── Ranking.cpp
-│   ├── SearchEngine.cpp
-│   ├── SpellCorrector.cpp
-│   ├── Trie.cpp
-│   ├── Utils.cpp
-│   └── main.cpp
-|
-|── exports/
-│   ├── search_results.csv
-│   └── .gitkeep
-│
-├── .gitignore
-└── README.md
-```
-
-
----
-
-## Algorithms Used
-
-| Feature | Algorithm / Data Structure |
-|----------|---------------------------|
-| Keyword Search | Inverted Index |
-| Ranking | TF-IDF |
-| Auto Complete | Trie |
-| Spell Correction | Levenshtein Distance |
-| Fuzzy Search | Approximate String Matching |
-| Boolean Search | Set Operations |
-| Cache | LRU Cache |
-| History | Vector |
-| Trending | Hash Map + Sorting |
-| Index Statistics | Corpus Statistics |
-| CSV Export | File Handling |
-
----
-
-
----
-
-## ⏱️ Time Complexity
-
-| Feature | Time Complexity |
-|----------|-----------------|
-| Keyword Search | O(1) average lookup + O(k log k) result ranking |
-| Auto Complete | O(prefix length + suggestions) |
-| Spell Correction | O(dictionary × word length²) |
-| Boolean Search | O(P1 + P2)
-| Phrase Search | O(number of documents × document length) |
-| LRU Cache | O(1) |
-| Query History | O(1) |
-| Trending Searches | O(n log n) |
-
----
-
-
-
-## How to Build
+## Build and run
 
 ```bash
-g++ -std=c++20 src/*.cpp -I include -o SearchEngine
+g++ -std=c++17 -O2 src/*.cpp -o SearchEngine
+./SearchEngine path/to/folder      # indexes every .txt file inside
 ```
 
-Run
+Without a folder it uses the small samples in `data/Documents`. With `make` on Linux, macOS or WSL: `make test`, `make bench`, `make evaluate`.
 
-```bash
-./SearchEngine
-```
+## Searching
 
----
+| Type | To find |
+|---|---|
+| `graph traversal` | Documents with either word, best first |
+| `graph AND traversal` | Both words |
+| `graph NOT tree` | The first but not the second |
+| `"merge sort"` | The exact phrase |
+| `(bfs OR dfs) AND graph` | Brackets group |
 
-## 📸 Sample Output
+`AND` and `NOT` bind tighter than `OR`, and must be in capitals. If nothing matches, the spelling is corrected and searched again. Other commands: `:complete`, `:stats`, `:export`, `:help`, `:quit`.
 
-```
-Search : graph
-
-========================================
-SEARCH RESULTS
-========================================
-
-Rank    Document            Score
-
-1       graph.txt           0.0874
-
-Preview
-
-Graph is a non linear data structure...
-```
-
----
-
-## 📚 Concepts Demonstrated
-
-- Object-Oriented Programming (OOP)
-- Data Structures
-- STL
-- File Handling
-- Information Retrieval
-- Search Algorithms
-- Ranking Algorithms
-- Caching
-- Hashing
-- String Processing
-- Search Engine Design
-- CSV Export
-- Corpus Statistics
-
----
-
-## 🔮 Future Improvements
-
-- Positional Inverted Index
-- BM25 Ranking
-- PDF/Text File Indexing
-- Multi-threaded Index Construction
-- Incremental Index Updates
-- Web Interface
-
----
-
-
-## 📸 Screenshots
-
-### Keyword Search
-
-![Keyword Search](assets/search-results.png)
-
----
-
-### Auto Suggestion
-
-![Auto Suggestion](assets/autosuggestion.png)
-
----
-
-### Automatic Fuzzy Search
-
-![Fuzzy Search](assets/fuzzy-search.png)
-
----
-
-### Analytics Dashboard
-
-![Analytics](assets/analytics.png)
-
----
-
-### Query History
-
-![History](assets/history.png)
-
----
-
-### Trending Searches
-
-![Trending](assets/trending.png)
-
----
-
-### Spell Suggestion
-
-![Spell Suggestion](assets/spellSuggestion.png)
-
-
-### Index Statistics
-
-![Index Statistics](assets/indexStatistics.png)
-
----
-
-
-## 👨‍💻 Author
-
-Aditya Kumar
-
-IIT Kharagpur
+## Design
 
 ```
+documents -> Tokenizer -> InvertedIndex (word -> documents and positions)
+                               |
+query -> Query parser -> evaluate by merging sorted lists -> BM25 -> best 10
+```
 
----
+- **Positional index.** Each word stores where it occurs, so phrases are found without rereading documents.
+- **Sorted lists.** Documents are indexed in order, so `AND`, `OR` and `NOT` are linear merges.
+- **Spelling.** Words sharing a prefix share the edit-distance work, and a trie branch is skipped once it cannot beat the best match.
+
+## Ranking quality
+
+Measured on the [Cranfield collection](https://github.com/oussbenk/cranfield-trec-dataset): 1,400 abstracts and 225 questions with expert relevance judgements. Higher is better. Run it with `make evaluate`.
+
+| Ranking | MAP | nDCG@10 | Precision@10 |
+|---|---:|---:|---:|
+| TF-IDF | 0.192 | 0.252 | 0.156 |
+| **BM25** | **0.269** | **0.349** | **0.216** |
+
+BM25 uses the usual defaults (k1 = 1.2, b = 0.75), not values tuned to this dataset.
+
+## Speed
+
+Synthetic documents of 100 words with realistic word frequencies, cache off, on a 2.3 GHz Xeon cloud VM.
+
+| Documents | Time to index | Two words, p50 / p99 | Phrase, p50 / p99 |
+|---:|---:|---:|---:|
+| 1,000 | 0.03 s | 0.01 / 0.04 ms | 0.001 / 0.06 ms |
+| 10,000 | 0.4 s | 0.10 / 0.58 ms | 0.01 / 0.64 ms |
+| 100,000 | 2.1 s | 1.08 / 5.82 ms | 0.08 / 4.83 ms |
+
+## Tests
+
+- 6,000 random queries compared with a simple version that checks every document: matches and scores must agree
+- 3,000 spelling corrections compared with checking every word
+- All tests run under AddressSanitizer and UBSan
+
+## Limits
+
+- The index lives in memory and is rebuilt at each start
+- Only ASCII letters and digits count as words
+- No stemming: `sort` does not match `sorting`
+
+## Author
+
+**Aditya Kumar**, IIT Kharagpur

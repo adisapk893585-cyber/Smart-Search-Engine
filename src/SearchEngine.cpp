@@ -1,505 +1,160 @@
-#include "../include/SearchEngine.h"
+#include "SearchEngine.h"
+
 #include <algorithm>
-#include <cctype>
+#include <cmath>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
 
-SearchEngine::SearchEngine()
+#include "Tokenizer.h"
 
-    : cache(10)
-
-{
+void SearchEngine::addDocument(std::string name, std::string text) {
+    index_.addDocument(text);
+    documents_.push_back({std::move(name), std::move(text)});
 }
 
-void SearchEngine::addDocument(Document document)
-{
+std::size_t SearchEngine::addFolder(const std::filesystem::path& folder) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> paths;
+    for (const auto& entry : fs::recursive_directory_iterator(folder))
+        if (entry.is_regular_file() && entry.path().extension() == ".txt") paths.push_back(entry.path());
+    std::sort(paths.begin(), paths.end());  // directory order differs between systems
 
-    documents.push_back(document);
+    for (const auto& path : paths) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) throw std::runtime_error("Cannot read " + path.string());
+        addDocument(path.lexically_relative(folder).generic_string(),
+                    std::string(std::istreambuf_iterator<char>(in), {}));
+    }
+    return paths.size();
+}
 
-    index.addDocument(document);
+void SearchEngine::finish() {
+    for (const auto& [word, list] : index_.words())
+        vocabulary_.add(word, static_cast<std::uint32_t>(list.postings.size()));
+    scores_.assign(documents_.size(), 0);
+}
 
-    vector<string> words = parser.parse(document.content);
+void SearchEngine::addScores(const std::vector<Posting>& postings) {
+    const double n = static_cast<double>(index_.documentCount());
+    const double df = static_cast<double>(postings.size());
+    const double average = index_.averageLength();
+    constexpr double k1 = 1.2, b = 0.75;  // the usual defaults
 
-    for (auto &word : words)
-    {
-        trie.insert(word);
-
-        if (vocabulary.insert(word).second)
-        {
-            vocabularyList.push_back(word);
+    for (const Posting& posting : postings) {
+        const double tf = posting.count;
+        const double length = index_.documentLength(posting.doc);
+        double score;
+        if (ranking_ == Ranking::BM25) {
+            // Repeats count less and less, and long documents are penalised gently
+            const double idf = std::log(1 + (n - df + 0.5) / (df + 0.5));
+            score = idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * length / average));
+        } else {
+            score = tf / length * (std::log((n + 1) / (df + 1)) + 1);
         }
+        if (scores_[posting.doc] == 0) touched_.push_back(posting.doc);
+        scores_[posting.doc] += score;
     }
 }
 
-vector<SearchResult> SearchEngine::keywordSearch(string word)
-{
+std::vector<DocId> SearchEngine::evaluate(const Query& query, bool scored) {
+    std::vector<DocId> result;
+    if (query.kind == Query::Kind::Phrase) {
+        auto use = [&](const std::vector<Posting>& postings) {
+            if (scored) addScores(postings);
+            for (const Posting& posting : postings) result.push_back(posting.doc);
+        };
+        if (query.words.size() == 1) use(index_.find(query.words[0]).postings);  // avoids a copy
+        else use(index_.phrase(query.words).postings);
+        return result;
+    }
 
-    analytics.recordSearch(word);
+    const auto left = evaluate(*query.left, scored);
+    // Words after NOT decide what matches but must not raise any score
+    const auto right = evaluate(*query.right, scored && query.kind != Query::Kind::Not);
+    auto out = std::back_inserter(result);
+    switch (query.kind) {
+        case Query::Kind::And: std::set_intersection(left.begin(), left.end(), right.begin(), right.end(), out); break;
+        case Query::Kind::Or: std::set_union(left.begin(), left.end(), right.begin(), right.end(), out); break;
+        default: std::set_difference(left.begin(), left.end(), right.begin(), right.end(), out);
+    }
+    return result;
+}
 
-    if (cache.contains(word))
-    {
+SearchResponse SearchEngine::search(const std::string& query, std::size_t limit) {
+    const std::string key = std::to_string(limit) + ' ' + query;
+    if (const SearchResponse* cached = cache_.get(key)) {
+        ++hits_;
+        return *cached;
+    }
+    const auto parsed = parseQuery(query);
+    ++misses_;
 
-        analytics.recordCacheHit();
+    SearchResponse response;
+    const auto matches = evaluate(*parsed, true);
+    response.matches = matches.size();
+    for (const DocId doc : matches) response.results.push_back({doc, scores_[doc]});
+    for (const DocId doc : touched_) scores_[doc] = 0;
+    touched_.clear();
 
-        vector<int> ids = cache.get(word);
+    // Only the best few need sorting: O(n log limit), not O(n log n)
+    const std::size_t count = std::min(limit, response.results.size());
+    std::partial_sort(response.results.begin(), response.results.begin() + static_cast<std::ptrdiff_t>(count),
+                      response.results.end(), [](const Result& a, const Result& b) {
+                          return a.score != b.score ? a.score > b.score : a.doc < b.doc;
+                      });
+    response.results.resize(count);
+    cache_.put(key, response);
+    return response;
+}
 
-        unordered_map<int, double> scores;
-
-        for (int id : ids)
-        {
-
-            scores[id] = 1.0;
+std::string SearchEngine::suggest(const std::string& query) const {
+    std::string corrected;
+    bool changed = false;
+    for (std::size_t i = 0; i < query.size();) {
+        // Copy everything except words exactly as typed, so quotes and brackets survive
+        const std::size_t start = i;
+        while (i < query.size() && !tokenize(query.substr(i, 1)).empty()) ++i;
+        if (i == start) {
+            corrected += query[i++];
+            continue;
         }
-
-        return ranking.rank(scores);
+        const std::string typed = query.substr(start, i - start);
+        const std::string word = tokenize(typed)[0];
+        std::string better;
+        if (typed != "AND" && typed != "OR" && typed != "NOT" && index_.find(word).postings.empty())
+            better = vocabulary_.correct(word, word.size() <= 4 ? 1 : 2);
+        changed |= !better.empty();
+        corrected += better.empty() ? typed : better;
     }
-
-    analytics.recordCacheMiss();
-
-    vector<int> ids = index.search(word);
-
-    cache.put(word, ids);
-
-    unordered_map<int, double> scores;
-
-    int totalDocuments = documents.size();
-
-    int documentFrequency = index.getDocumentFrequency(word);
-
-    for (int id : ids)
-    {
-
-        int frequency = index.getWordFrequency(word, id);
-
-        int totalWords = parser.parse(documents[id].content).size();
-
-        double score = ranking.calculateTFIDF(
-            frequency,
-            totalWords,
-            totalDocuments,
-            documentFrequency);
-
-        scores[id] = score;
-    }
-
-    return ranking.rank(scores);
+    return changed ? corrected : "";
 }
 
-vector<string> SearchEngine::autoComplete(
-
-    string prefix
-
-)
-{
-
-    return trie.autoComplete(prefix);
+std::vector<std::string> SearchEngine::complete(const std::string& prefix, std::size_t limit) const {
+    const auto words = tokenize(prefix);
+    return words.size() == 1 ? vocabulary_.complete(words[0], limit) : std::vector<std::string>{};
 }
 
-string SearchEngine::spellSuggestion(string word)
-{
-
-    return spellCorrector.suggest(word,vocabularyList);
-}
-
-vector<Document> SearchEngine::getDocuments()
-{
-
-    return documents;
-}
-
-void SearchEngine::loadDocuments(string folderPath)
-{
-
-    documents = FileManager::loadDocuments(folderPath);
-
-    for (auto &doc : documents)
-    {
-
-        index.addDocument(doc);
-
-        vector<string> words = parser.parse(doc.content);
-
-        for (auto &word : words)
-        {
-
-            trie.insert(word);
-
-            if (vocabulary.insert(word).second)
-            {
-
-                vocabularyList.push_back(word);
+std::string SearchEngine::snippet(DocId doc, const std::string& query, std::size_t width) const {
+    const std::string& text = documents_[doc].text;
+    const auto wanted = tokenize(query);
+    std::size_t hit = 0;
+    for (std::size_t i = 0; i < text.size();) {
+        std::size_t end = i;
+        while (end < text.size() && !tokenize(std::string_view(text).substr(end, 1)).empty()) ++end;
+        if (end > i) {
+            const auto word = tokenize(std::string_view(text).substr(i, end - i))[0];
+            // Skip short words like "of", which say little about the match
+            if (word.size() > 3 && std::find(wanted.begin(), wanted.end(), word) != wanted.end()) {
+                hit = i;
+                break;
             }
         }
+        i = end + 1;
     }
-}
-
-void SearchEngine::showAnalytics()
-{
-
-    analytics.showDashboard();
-}
-
-vector<SearchResult> SearchEngine::booleanSearch(string query)
-{
-
-    size_t pos;
-
-    unordered_map<int, double> scores;
-
-    if ((pos = query.find(" AND ")) != string::npos)
-    {
-
-        string first = query.substr(0, pos);
-        string second = query.substr(pos + 5);
-
-        vector<int> ids = index.andSearch(first, second);
-
-        int totalDocuments = documents.size();
-
-        int df1 = index.getDocumentFrequency(first);
-        int df2 = index.getDocumentFrequency(second);
-
-        for (int id : ids)
-        {
-            int totalWords = parser.parse(documents[id].content).size();
-
-            double score = 0;
-
-            int f1 = index.getWordFrequency(first, id);
-            score += ranking.calculateTFIDF(
-                f1,
-                totalWords,
-                totalDocuments,
-                df1
-            );
-
-            int f2 = index.getWordFrequency(second, id);
-            score += ranking.calculateTFIDF(
-                f2,
-                totalWords,
-                totalDocuments,
-                df2
-            );
-
-            scores[id] = score;
-        }
-    }
-
-    else if ((pos = query.find(" OR ")) != string::npos)
-    {
-
-        string first = query.substr(0, pos);
-        string second = query.substr(pos + 4);
-
-        vector<int> ids = index.orSearch(first, second);
-
-        int totalDocuments = documents.size();
-
-        int df1 = index.getDocumentFrequency(first);
-        int df2 = index.getDocumentFrequency(second);
-
-        for (int id : ids)
-        {
-            int totalWords = parser.parse(documents[id].content).size();
-
-            double score = 0;
-
-            int f1 = index.getWordFrequency(first, id);
-            score += ranking.calculateTFIDF(
-                f1,
-                totalWords,
-                totalDocuments,
-                df1
-            );
-
-            int f2 = index.getWordFrequency(second, id);
-            score += ranking.calculateTFIDF(
-                f2,
-                totalWords,
-                totalDocuments,
-                df2
-            );
-
-            scores[id] = score;
-        }
-    }
-
-    else if ((pos = query.find(" NOT ")) != string::npos)
-    {
-
-        string first = query.substr(0, pos);
-        string second = query.substr(pos + 5);
-
-        vector<int> ids = index.notSearch(first, second);
-
-        int totalDocuments = documents.size();
-
-        int df = index.getDocumentFrequency(first);
-
-        for (int id : ids)
-        {
-            int totalWords = parser.parse(documents[id].content).size();
-
-            int freq = index.getWordFrequency(first, id);
-
-            scores[id] = ranking.calculateTFIDF(
-                freq,
-                totalWords,
-                totalDocuments,
-                df
-            );
-        }
-    }
-
-    return ranking.rank(scores);
-}
-
-string SearchEngine::generateSnippet(int documentId,string keyword)
-{
-
-    string content = documents[documentId].content;
-
-    string lowerContent = content;
-
-    transform(lowerContent.begin(), lowerContent.end(), lowerContent.begin(), ::tolower);
-
-    transform(keyword.begin(), keyword.end(), keyword.begin(), ::tolower);
-
-    vector<string> words;
-
-    size_t op;
-
-    if((op = keyword.find(" and ")) != string::npos){
-
-        words.push_back(keyword.substr(0, op));
-        words.push_back(keyword.substr(op + 5));
-    }
-    else if((op = keyword.find(" or ")) != string::npos){
-
-        words.push_back(keyword.substr(0, op));
-        words.push_back(keyword.substr(op + 4));
-    }
-    else if((op = keyword.find(" not ")) != string::npos){
-
-        words.push_back(keyword.substr(0, op));
-        words.push_back(keyword.substr(op + 5));
-    }
-    else{
-
-        words.push_back(keyword);
-    }
-
-    size_t pos = string::npos;
-
-    for(auto &word : words){
-
-        size_t current = lowerContent.find(word);
-
-        if(current != string::npos){
-
-            if(pos == string::npos || current < pos){
-
-                pos = current;
-            }
-        }
-    }
-    if (pos == string::npos)
-    {
-
-        return "";
-    }
-
-    int start = max(0, (int)pos - 35);
-
-    int length = min(120,(int)content.size() - start);
-
-    string snippet = content.substr(start, length);
-
-    for (char &ch : snippet)
-    {
-
-        if (ch == '\n')
-        {
-
-            ch = ' ';
-        }
-    }
-
-    if (start != 0)
-    {
-
-        snippet = "..." + snippet;
-    }
-
-    if (start + length < (int)content.size())
-    {
-
-        snippet += "...";
-    }
-
-    return snippet;
-}
-
-vector<SearchResult> SearchEngine::phraseSearch(string phrase)
-{
-
-    analytics.recordSearch(phrase);
-
-    unordered_map<int, double> scores;
-
-    transform(phrase.begin(),phrase.end(),phrase.begin(),::tolower);
-
-    for (auto &doc : documents)
-    {
-
-        string content = doc.content;
-
-        string lowerContent = content;
-
-        transform(lowerContent.begin(),lowerContent.end(),lowerContent.begin(),::tolower);
-
-        if (lowerContent.find(phrase) != string::npos)
-        {
-
-            scores[doc.id] = 1.0;
-        }
-    }
-
-    return ranking.rank(scores);
-}
-
-vector<SearchResult> SearchEngine::fuzzySearch(string query)
-{
-
-    string suggestion = spellSuggestion(query);
-
-    if (suggestion.empty())
-    {
-
-        return {};
-    }
-
-    return keywordSearch(suggestion);
-}
-
-vector<string> SearchEngine::getHistory()
-{
-
-    return analytics.getHistory();
-}
-
-void SearchEngine::showTrending()
-{
-
-    analytics.showTrending();
-}
-
-void SearchEngine::addHistory(string query)
-{
-
-    analytics.addHistory(query);
-}
-
-int SearchEngine::getTotalWords()
-{
-    int total = 0;
-
-    for(auto &doc : documents)
-    {
-        total += parser.parse(doc.content).size();
-    }
-
-    return total;
-}
-
-pair<string,int> SearchEngine::getLargestDocument()
-{
-    string name;
-    int mx = -1;
-
-    for(auto &doc : documents)
-    {
-        int words = parser.parse(doc.content).size();
-
-        if(words > mx)
-        {
-            mx = words;
-            name = doc.title;
-        }
-    }
-
-    return {name,mx};
-}
-
-pair<string,int> SearchEngine::getSmallestDocument()
-{
-    string name;
-    int mn = INT_MAX;
-
-    for(auto &doc : documents)
-    {
-        int words = parser.parse(doc.content).size();
-
-        if(words < mn)
-        {
-            mn = words;
-            name = doc.title;
-        }
-    }
-
-    return {name,mn};
-}
-
-void SearchEngine::showIndexStatistics()
-{
-    cout << "\n=========================================\n";
-    cout << "         INDEX STATISTICS\n";
-    cout << "=========================================\n\n";
-
-    cout << "Documents Indexed : "
-         << documents.size()
-         << endl;
-
-    cout << "Unique Terms      : "
-         << vocabularyList.size()
-         << endl;
-
-    int totalWords = getTotalWords();
-
-    cout << "Total Tokens      : "
-         << totalWords
-         << endl;
-
-    if(!documents.empty())
-    {
-        cout << "Average Doc Size  : "
-             << totalWords / documents.size()
-             << " words"
-             << endl;
-
-        auto largest = getLargestDocument();
-        auto smallest = getSmallestDocument();
-
-        cout << "Largest Document  : "
-            << largest.first
-            << ".txt ("
-            << largest.second
-            << " words)\n";
-
-        cout << "Smallest Document : "
-            << smallest.first
-            << ".txt ("
-            << smallest.second
-            << " words)\n";     
-    }
-
-    cout << "\n=========================================\n";
-}
-
-void SearchEngine::setLastSearchResults(vector<SearchResult> results)
-{
-    lastSearchResults = results;
-}
-
-vector<SearchResult> SearchEngine::getLastSearchResults()
-{
-    return lastSearchResults;
+    std::size_t start = hit > width / 4 ? hit - width / 4 : 0;
+    while (start > 0 && text[start - 1] != ' ' && text[start - 1] != '\n') --start;
+    std::string result = text.substr(start, width);
+    std::replace_if(result.begin(), result.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
+    return (start ? "..." : "") + result + (start + width < text.size() ? "..." : "");
 }

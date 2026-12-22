@@ -1,302 +1,100 @@
-#include<iostream>
-#include<vector>
-#include <iomanip>
 #include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <string>
 
-#include "../include/SearchEngine.h"
+#include "SearchEngine.h"
 
-using namespace std;
+namespace {
 
-void printMenu(){
+using Clock = std::chrono::steady_clock;
 
-    cout<<"\n=============================================\n";
-    cout<<"          SMART SEARCH ENGINE\n";
-    cout<<"=============================================\n\n";
-
-    cout<<"1. Search\n";
-    cout<<"2. Auto Complete\n";
-    cout<<"3. Spell Suggestion\n";
-    cout<<"4. Analytics\n";
-    cout<<"5. Query History\n";
-    cout<<"6. Trending Searches\n";
-    cout<<"7. Index Statistics\n";
-    cout<<"8. Exports to CSV\n";
-    cout<<"9. Exit\n";
-
-    cout<<"\nChoice : ";
+double milliseconds(Clock::time_point since) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - since).count();
 }
 
-int main(){
+void help() {
+    std::cout << "Type words to search. Also:\n"
+                 "  graph AND tree       both            graph NOT tree     first but not second\n"
+                 "  graph OR tree        either          \"merge sort\"       exact phrase\n"
+                 "  (a OR b) AND c       grouping\n"
+                 "  :complete <prefix>   :stats   :export <file.csv>   :help   :quit\n";
+}
 
+std::string csvField(const std::string& text) {
+    std::string field = "\"";
+    for (const char ch : text) field += ch == '"' ? std::string("\"\"") : std::string(1, ch);
+    return field + "\"";
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
     SearchEngine engine;
+    try {
+        const std::string folder = argc > 1 ? argv[1] : "data/Documents";
+        const auto start = Clock::now();
+        const std::size_t count = engine.addFolder(folder);
+        engine.finish();
+        std::cout << "Indexed " << count << " documents in " << std::fixed << std::setprecision(1)
+                  << milliseconds(start) << " ms\n";
+    } catch (const std::exception& error) {
+        std::cerr << "Error: " << error.what() << "\n";
+        return 1;
+    }
+    help();
 
-    engine.loadDocuments("data/Documents");
+    std::string line, lastQuery;
+    SearchResponse last;
+    while (std::cout << "\n> " << std::flush && std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.find_first_not_of(" \t") == std::string::npos) continue;
+        const std::size_t space = line.find(' ');
+        const std::string command = line.substr(0, space);
+        const std::string argument = space == std::string::npos ? "" : line.substr(space + 1);
 
-    cout<<"\nDocuments Loaded Successfully!\n";
-
-    int choice;
-
-    while(true){
-
-        printMenu();
-
-        cin>>choice;
-
-        cin.ignore();
-
-        if(choice==1){
-
-            string query;
-
-            cout<<"\nSearch : ";
-
-            getline(cin,query);
-
-            engine.addHistory(query);
-
-            auto start = chrono::high_resolution_clock::now();
-
-            vector<SearchResult> result;
-            string searchWord = query;
-
-            if(query.find(" AND ") != string::npos){
-
-                result = engine.booleanSearch(query);
-            }
-            else if(query.find(" OR ") != string::npos){
-
-                result = engine.booleanSearch(query);
-            }
-            else if(query.find(" NOT ") != string::npos){
-
-                result = engine.booleanSearch(query);
-            }
-
-            else if(query.find(' ') != string::npos){
-                result = engine.phraseSearch(query);
-            }
-
-            else{
-
-                result = engine.keywordSearch(query);
-            }
-
-
-            string suggestion = engine.spellSuggestion(query);
-            // searchWord = query;
-            
-            if(result.empty()){
-
-                vector<SearchResult> fuzzy = engine.fuzzySearch(query);
-
-                if(!fuzzy.empty()){
-                    cout << "\nNo exact match found.\n";
-                    cout << "Showing results for : "
-                         << suggestion
-                         << "\n\n";
-
-                    result = fuzzy;
-
-                    searchWord = suggestion;
+        if (command == ":quit") break;
+        if (command == ":help") {
+            help();
+        } else if (command == ":complete") {
+            for (const auto& word : engine.complete(argument)) std::cout << word << "\n";
+        } else if (command == ":stats") {
+            const auto& index = engine.index();
+            std::cout << "Documents      " << index.documentCount() << "\nUnique words   " << index.words().size()
+                      << "\nTotal words    " << index.totalWords() << "\nAverage length " << index.averageLength()
+                      << "\nCache          " << engine.cacheHits() << " hits, " << engine.cacheMisses() << " misses\n";
+        } else if (command == ":export") {
+            std::ofstream out(argument);
+            out << "rank,document,score,query\n";
+            int rank = 1;
+            for (const auto& r : last.results)
+                out << rank++ << ',' << csvField(engine.name(r.doc)) << ',' << r.score << ',' << csvField(lastQuery) << '\n';
+            out.close();
+            std::cout << (out ? "Saved " + std::to_string(last.results.size()) + " results\n" : "Cannot write that file\n");
+        } else if (command[0] == ':') {
+            std::cout << "Unknown command. Try :help\n";
+        } else {
+            try {
+                const auto start = Clock::now();
+                last = engine.search(line);
+                lastQuery = line;
+                if (last.matches == 0) {
+                    if (const auto better = engine.suggest(line); !better.empty()) {
+                        std::cout << "No results. Showing results for: " << better << "\n";
+                        last = engine.search(better);
+                        lastQuery = better;
+                    }
                 }
-            }
-            
-            if(result.empty()){
-
-                cout << "\nNo Results Found.\n";
-
-                if(
-                    suggestion != "" &&
-                    suggestion != query
-                ){
-
-                    cout << "\nDid you mean : "
-                        << suggestion
-                        << " ?\n";
-                }
-
-                
-
-            }
-            else{
-
-                cout << "\n";
-                cout << string(80, '=') << endl;
-                cout << "                     SEARCH RESULTS" << endl;
-                cout << string(80, '=') << endl;
-
-                cout << left
-                     << setw(8)  << "Rank"
-                     << setw(40) << "Document"
-                     << setw(10) << "Score"
-                     << endl;
-
-                cout << string(80, '-') << endl;
-
-                vector<Document> docs = engine.getDocuments();
-
+                std::cout << last.matches << " results in " << std::setprecision(3) << milliseconds(start) << " ms\n";
                 int rank = 1;
-
-                for(auto &res : result){
-
-                    cout << left
-                         << setw(8)  << rank++
-                         << setw(40) << (docs[res.documentId].title + ".txt")
-                         << setw(10) << fixed << setprecision(4) << res.score
-                         << endl;
-
-                    cout << "\nPreview:\n";
-                    cout << string(80, '-') << endl;
-
-                    cout << engine.generateSnippet(
-                        res.documentId,
-                        query
-                    ) << endl;
-
-                    cout << string(80, '-') << endl;
-                }
-
+                for (const auto& r : last.results)
+                    std::cout << "\n" << rank++ << ". " << engine.name(r.doc) << "  (" << r.score << ")\n   "
+                              << engine.snippet(r.doc, lastQuery) << "\n";
+            } catch (const std::exception& error) {
+                std::cout << "Error: " << error.what() << "\n";
             }
-            auto end = chrono::high_resolution_clock::now();
-
-            auto duration =
-                chrono::duration_cast<chrono::microseconds>(
-                    end - start
-                );
-
-           cout << "\n";
-           cout << string(80, '-') << endl;
-           cout << "Query         : " << query << endl;
-           cout << "Results Found : " << result.size() << endl;
-           cout << "Search Time   : "
-               << fixed << setprecision(3)
-               << duration.count() / 1000.0
-               << " ms" << endl;
-           cout << string(80, '-') << endl;
-
-
-           if(!result.empty())
-            {
-                engine.setLastSearchResults(result);
-            }
-        }
-
-        else if(choice==2){
-
-            string prefix;
-
-            cout<<"\nPrefix : ";
-
-            getline(cin,prefix);
-
-            vector<string> words=
-
-                engine.autoComplete(prefix);
-
-            if(words.empty()){
-
-                cout<<"\nNo Suggestions.\n";
-            }
-            else{
-
-                cout<<"\nSuggestions\n";
-                cout<<"---------------------\n";
-
-                for(auto &word:words){
-
-                    cout<<word<<endl;
-                }
-            }
-        }
-
-        else if(choice==3){
-
-            string word;
-
-            cout<<"\nEnter Word : ";
-
-            getline(cin,word);
-
-            string suggestion=
-
-                engine.spellSuggestion(word);
-
-            if(suggestion.empty()){
-
-                cout<<"\nNo Suggestion Available.\n";
-            }
-            else{
-
-                cout<<"\nDid you mean : "
-
-                    <<suggestion
-
-                    <<" ?\n";
-            }
-        }
-
-        else if(choice==4){
-
-            engine.showAnalytics();
-        }
-
-        else if(choice==5){
-
-            vector<string> history = engine.getHistory();
-
-            cout << "\n=========================================\n";
-            cout << "          RECENT SEARCHES\n";
-            cout << "=========================================\n\n";
-
-            if(history.empty()){
-
-                cout << "No Search History.\n";
-            }
-            else{
-
-                for(int i = history.size()-1; i >= 0; i--){
-
-                    cout << history[i] << endl;
-                }
-            }
-
-            cout << "\n=========================================\n";
-        }
-        else if(choice==6){
-
-            engine.showTrending();
-        }
-        else if(choice==7)
-        {
-            engine.showIndexStatistics();
-        }
-
-        else if(choice==8)
-        {
-            vector<SearchResult> results = engine.getLastSearchResults();
-
-            if(results.empty())
-            {
-                cout << "\nNo Search Results Available.\n";
-            }
-            else
-            {
-                FileManager::exportResultsToCSV(results,engine.getDocuments());
-            }
-        }
-        else if(choice==9)
-        {
-            cout << "\nThank You For Using Smart Search Engine.\n";
-            break;
-        }
-
-        else{
-
-            cout<<"\nInvalid Choice.\n";
         }
     }
-
-    return 0;
 }
-
-

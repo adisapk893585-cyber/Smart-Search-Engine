@@ -110,24 +110,18 @@ SearchResponse SearchEngine::search(const std::string& query, std::size_t limit)
 
 std::string SearchEngine::suggest(const std::string& query) const {
     std::string corrected;
+    std::size_t copied = 0;  // everything between words is kept as typed
     bool changed = false;
-    for (std::size_t i = 0; i < query.size();) {
-        // Copy everything except words exactly as typed, so quotes and brackets survive
-        const std::size_t start = i;
-        while (i < query.size() && !tokenize(query.substr(i, 1)).empty()) ++i;
-        if (i == start) {
-            corrected += query[i++];
-            continue;
-        }
-        const std::string typed = query.substr(start, i - start);
-        const std::string word = tokenize(typed)[0];
-        std::string better;
-        if (typed != "AND" && typed != "OR" && typed != "NOT" && index_.find(word).postings.empty())
-            better = vocabulary_.correct(word, word.size() <= 4 ? 1 : 2);
-        changed |= !better.empty();
-        corrected += better.empty() ? typed : better;
+    for (const Token& token : tokenizeWithPositions(query)) {
+        const std::string typed = query.substr(token.begin, token.end - token.begin);
+        if (typed == "AND" || typed == "OR" || typed == "NOT" || !index_.find(token.word).postings.empty()) continue;
+        const std::string better = vocabulary_.correct(token.word, token.word.size() <= 4 ? 1 : 2);
+        if (better.empty()) continue;
+        corrected += query.substr(copied, token.begin - copied) + better;
+        copied = token.end;
+        changed = true;
     }
-    return changed ? corrected : "";
+    return changed ? corrected + query.substr(copied) : "";
 }
 
 std::vector<std::string> SearchEngine::complete(const std::string& prefix, std::size_t limit) const {
@@ -139,22 +133,19 @@ std::string SearchEngine::snippet(DocId doc, const std::string& query, std::size
     const std::string& text = documents_[doc].text;
     const auto wanted = tokenize(query);
     std::size_t hit = 0;
-    for (std::size_t i = 0; i < text.size();) {
-        std::size_t end = i;
-        while (end < text.size() && !tokenize(std::string_view(text).substr(end, 1)).empty()) ++end;
-        if (end > i) {
-            const auto word = tokenize(std::string_view(text).substr(i, end - i))[0];
-            // Skip short words like "of", which say little about the match
-            if (word.size() > 3 && std::find(wanted.begin(), wanted.end(), word) != wanted.end()) {
-                hit = i;
-                break;
-            }
+    for (const Token& token : tokenizeWithPositions(text)) {
+        // Skip short words like "of", which say little about the match
+        if (token.word.size() > 3 && std::find(wanted.begin(), wanted.end(), token.word) != wanted.end()) {
+            hit = token.begin;
+            break;
         }
-        i = end + 1;
     }
     std::size_t start = hit > width / 4 ? hit - width / 4 : 0;
     while (start > 0 && text[start - 1] != ' ' && text[start - 1] != '\n') --start;
-    std::string result = text.substr(start, width);
+    std::size_t end = std::min(text.size(), start + width);
+    // Do not cut a multi-byte character in half
+    while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) ++end;
+    std::string result = text.substr(start, end - start);
     std::replace_if(result.begin(), result.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
-    return (start ? "..." : "") + result + (start + width < text.size() ? "..." : "");
+    return (start ? "..." : "") + result + (end < text.size() ? "..." : "");
 }

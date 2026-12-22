@@ -98,6 +98,26 @@ void suggestions() {
     CHECK(e.snippet(3, "graph").empty());
 }
 
+void otherAlphabets() {
+    CHECK(tokenize("Caf\u00e9 na\u00efve") == (Names{"caf\u00e9", "na\u00efve"}));
+    CHECK(tokenize("\u201cquoted\u201d\u2014dash\u2026it\u2019s\u00a0ok") == (Names{"quoted", "dash", "it", "s", "ok"}));
+    CHECK(tokenize("\u0917\u094d\u0930\u093e\u092b graph") == (Names{"\u0917\u094d\u0930\u093e\u092b", "graph"}));
+    for (const std::string broken : {"\xE2", "\xE2\x80", "\xC2", "a\xC3", "\xFF\xFE"}) tokenize(broken);  // must not crash
+
+    SearchEngine e;
+    e.addDocument("menu", "The caf\u00e9 opens early.");
+    e.addDocument("verb", "You can go.");
+    e.finish();
+    CHECK(find(e, "caf\u00e9") == Names{"menu"});
+    CHECK(e.suggest("caf\u00e9").empty());
+    CHECK(e.suggest("caf\u00e9 openz") == "caf\u00e9 opens");
+    for (std::size_t width = 1; width < 30; ++width) {  // never ends inside the two-byte letter
+        const auto s = e.snippet(0, "x", width);
+        const auto at = s.find('\xC3');
+        CHECK(at == std::string::npos || (at + 1 < s.size() && s[at + 1] == '\xA9'));
+    }
+}
+
 int editDistance(const std::string& a, const std::string& b) {
     std::vector<std::vector<int>> d(a.size() + 1, std::vector<int>(b.size() + 1));
     for (std::size_t i = 0; i <= a.size(); ++i)
@@ -212,6 +232,7 @@ int main() {
     queries();
     cachedResultsAreIdentical();
     suggestions();
+    otherAlphabets();
     correctionMatchesBruteForce();
     randomQueriesMatchOracle();
     std::cout << "All tests passed\n";

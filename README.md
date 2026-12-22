@@ -73,7 +73,7 @@ Synthetic documents of 100 words with realistic word frequencies, cache off, on 
 ## Limits
 
 - The index lives in memory and is rebuilt at each start
-- Only ASCII letters and digits count as words
+- Only A-Z ignore capitals; accented letters must match exactly
 - No stemming: `sort` does not match `sorting`
 
 ## Author
